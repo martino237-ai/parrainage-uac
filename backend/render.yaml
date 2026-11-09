@@ -20,6 +20,6 @@ services:
       - key: CORS_ORIGIN
         value: https://parrainage-uac-2026.netlify.app
       - key: DATABASE_URL
-        value: postgresql://postgres.zgexazuwcbafjblcinql:parrainage-uac@aws-0-eu-west-1.pooler.supabase.com:6543/postgres?pgbouncer=true
+        sync: false
       # Sur Render + Node Postgres, le pooler Supabase fonctionne bien sans sslmode=require.
       # Le driver accepte la connexion avec SSL actif, et le code ignore les certificats auto-signés.

@@ -20,7 +20,8 @@ const FILIERES = [
   'Autre'
 ];
 
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_SOURCE_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_UPLOAD_IMAGE_BYTES = 300 * 1024;
 
 async function compresser(file) {
   const img = await createImageBitmap(file);
@@ -33,9 +34,9 @@ async function compresser(file) {
   context.drawImage(img, 0, 0, c.width, c.height);
   for (let q = 0.9; q >= 0.35; q -= 0.1) {
     const b = await new Promise(resolve => c.toBlob(resolve, 'image/jpeg', q));
-    if (b && b.size <= MAX_IMAGE_BYTES) return b;
+    if (b && b.size <= MAX_UPLOAD_IMAGE_BYTES) return b;
   }
-  throw new Error('Impossible de compresser cette photo sous 10 Mo. Choisissez une image plus légère ou plus petite.');
+  throw new Error('Impossible de compresser cette photo sous 300 Ko. Choisissez une image plus légère ou plus petite.');
 }
 
 function BrandMark() {
@@ -95,7 +96,7 @@ export default function Inscription() {
   async function choisir(e) {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > MAX_IMAGE_BYTES) {
+    if (file.size > MAX_SOURCE_IMAGE_BYTES) {
       setBlob(null);
       setPrev('');
       setMsg('La photo d’origine dépasse 10 Mo. Choisissez un fichier plus léger.');

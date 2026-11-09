@@ -4,6 +4,9 @@ const pool = require('./db');
 async function ensureColumn(table, column, definition) {
   const isPg = !!(process.env.DB_DRIVER === 'postgres' || process.env.DATABASE_URL || process.env.SUPABASE_DB_URL);
   if (isPg) {
+    await pool.query(`UPDATE campagne SET capacite_parrain = 2 WHERE capacite_parrain > 2`);
+    await pool.query(`ALTER TABLE campagne DROP CONSTRAINT IF EXISTS campagne_capacite_parrain_check`);
+    await pool.query(`ALTER TABLE campagne ADD CONSTRAINT campagne_capacite_parrain_check CHECK (capacite_parrain BETWEEN 1 AND 2)`);
     const [rows] = await pool.query(
       `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2`,
       [table, column]
@@ -31,13 +34,16 @@ async function ensureSchema() {
       id SMALLINT PRIMARY KEY,
       annee VARCHAR(9) NOT NULL,
       phase VARCHAR(20) NOT NULL DEFAULT 'inscriptions' CHECK (phase IN ('inscriptions','closes','pointage','ceremonie','termine')),
-      capacite_parrain SMALLINT NOT NULL DEFAULT 1 CHECK (capacite_parrain BETWEEN 1 AND 5),
+      capacite_parrain SMALLINT NOT NULL DEFAULT 2 CHECK (capacite_parrain BETWEEN 1 AND 2),
       meme_filiere BOOLEAN NOT NULL DEFAULT false,
       niveau_superieur BOOLEAN NOT NULL DEFAULT true
     )`);
     await pool.query(`INSERT INTO campagne (id, annee, phase, capacite_parrain, meme_filiere, niveau_superieur)
-      VALUES (1, '2026-2027', 'inscriptions', 1, false, true)
+      VALUES (1, '2026-2027', 'inscriptions', 2, false, true)
       ON CONFLICT (id) DO NOTHING`);
+    await pool.query('UPDATE campagne SET capacite_parrain = 2 WHERE capacite_parrain > 2');
+    await pool.query('ALTER TABLE campagne DROP CONSTRAINT IF EXISTS campagne_capacite_parrain_check');
+    await pool.query('ALTER TABLE campagne ADD CONSTRAINT campagne_capacite_parrain_check CHECK (capacite_parrain BETWEEN 1 AND 2)');
 
     await pool.query(`CREATE TABLE IF NOT EXISTS admins (
       id SERIAL PRIMARY KEY,
@@ -65,11 +71,14 @@ async function ensureSchema() {
     await pool.query(`CREATE TABLE IF NOT EXISTS couples (
       id SERIAL PRIMARY KEY,
       parrain_id INT NOT NULL REFERENCES participants(id),
-      filleul_id INT NOT NULL UNIQUE REFERENCES participants(id),
+      filleul_id INT NOT NULL REFERENCES participants(id),
       statut VARCHAR(20) NOT NULL DEFAULT 'propose' CHECK (statut IN ('propose', 'suspendu', 'valide')),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       validated_at TIMESTAMPTZ NULL
     )`);
+    await pool.query(`ALTER TABLE couples DROP CONSTRAINT IF EXISTS couples_filleul_id_key`);
+    await pool.query(`ALTER TABLE couples DROP CONSTRAINT IF EXISTS uq_filleul`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_couples_filleul ON couples (filleul_id)`);
 
     await pool.query(`CREATE TABLE IF NOT EXISTS tirages_log (
       id SERIAL PRIMARY KEY,
@@ -100,6 +109,22 @@ async function ensureSchema() {
 
   await ensureColumn('participants', 'motif_rejet', 'VARCHAR(500) NULL AFTER dossier');
   await ensureColumn('participants', 'updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER created_at');
+  await pool.query('UPDATE campagne SET capacite_parrain = 2 WHERE capacite_parrain > 2');
+  const [[capacityCheck]] = await pool.query(`SELECT CONSTRAINT_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+    WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'campagne' AND CONSTRAINT_NAME = 'chk_capacite' AND CONSTRAINT_TYPE = 'CHECK'`);
+  if (capacityCheck) {
+    await pool.query('ALTER TABLE campagne DROP CHECK chk_capacite');
+  }
+  await pool.query('ALTER TABLE campagne ADD CONSTRAINT chk_capacite CHECK (capacite_parrain BETWEEN 1 AND 2)');
+  const [[filleulUnique]] = await pool.query(`SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'couples' AND COLUMN_NAME = 'filleul_id'
+      AND NON_UNIQUE = 0 AND INDEX_NAME <> 'PRIMARY' LIMIT 1`);
+  if (filleulUnique) {
+    await pool.query(`ALTER TABLE couples DROP INDEX \`${filleulUnique.INDEX_NAME}\``);
+  }
+  const [[filleulIndex]] = await pool.query(`SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'couples' AND COLUMN_NAME = 'filleul_id' LIMIT 1`);
+  if (!filleulIndex) await pool.query('ALTER TABLE couples ADD KEY idx_filleul (filleul_id)');
   await pool.query(`ALTER TABLE couples MODIFY COLUMN statut ENUM('propose','suspendu','valide') NOT NULL DEFAULT 'propose'`);
   await pool.query(`CREATE TABLE IF NOT EXISTS audit_log (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,

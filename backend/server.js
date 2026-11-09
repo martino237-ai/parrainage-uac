@@ -1,10 +1,11 @@
 require('dotenv').config();
-const path = require('path'), fs = require('fs'), http = require('http'), crypto = require('crypto');
+const path = require('path'), fs = require('fs'), http = require('http');
 const express = require('express'), cors = require('cors'), helmet = require('helmet');
 const rateLimit = require('express-rate-limit'), jwt = require('jsonwebtoken'), bcrypt = require('bcryptjs');
 const multer = require('multer'), { z } = require('zod'), { Server } = require('socket.io');
 const pool = require('./db');
 const { ensureSchema } = require('./migrate');
+const { canAddSecondRelationship, compatible: compat, tirer } = require('./tirage-rules');
 
 const PORT = process.env.PORT || 4000;
 const SECRET = process.env.JWT_SECRET;
@@ -12,7 +13,6 @@ if (!SECRET || SECRET.length < 16) { console.error('JWT_SECRET manquant ou trop 
 const FRONT = [...new Set([...(process.env.FRONT_URL || 'http://localhost:5173').split(',').map(s => s.trim()).filter(Boolean), ...(process.env.CORS_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean)])];
 const PHASES = ['inscriptions', 'closes', 'pointage', 'ceremonie', 'termine'];
 const NIVEAUX = ['L1', 'L2', 'L3', 'M1', 'M2'];
-const rank = n => NIVEAUX.indexOf(n);
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 const wrap = fn => (req, res, next) => fn(req, res, next).catch(next);
@@ -112,23 +112,6 @@ async function eligibles(c, camp, ignoreCoupleId = null) {
 
   return { pars, fils };
 }
-const norm = s => s.trim().toLowerCase();
-const compat = (p, f, camp) =>
-  (!camp.niveau_superieur || rank(p.niveau) > rank(f.niveau)) &&
-  (!camp.meme_filiere || norm(p.filiere) === norm(f.filiere));
-const pick = a => (Array.isArray(a) && a.length ? a[crypto.randomInt(a.length)] : null);
-// Équité : tant que des parrains n'ont aucun filleul (ou moins que les autres), ils passent en premier.
-const moinsServis = a => { const m = Math.min(...a.map(p => p.nb)); return a.filter(p => p.nb === m); };
-
-function tirer(pars, fils, camp) {
-  const pp = pars.filter(p => fils.some(f => compat(p, f, camp)));
-  if (!pp.length) return null;
-  const p = pick(moinsServis(pp));
-  if (!p) return null;
-  const admissibles = fils.filter(f => compat(p, f, camp));
-  if (!admissibles.length) return null;
-  return { p, f: pick(admissibles) };
-}
 const enAttente = async c => (await c.query("SELECT * FROM couples WHERE statut = 'propose'"))[0][0];
 const propositionSuspendue = async c => (await c.query("SELECT * FROM couples WHERE statut = 'suspendu' ORDER BY id DESC LIMIT 1"))[0][0];
 const exigerCeremonie = camp => { if (camp.phase !== 'ceremonie') throw new HttpError(409, "La cérémonie n'est pas ouverte"); };
@@ -145,10 +128,13 @@ async function verifierEligibiliteCouple(c, camp, couple) {
   if (!parrain.present || !filleul.present)
     throw new HttpError(409, 'Les deux participants doivent être pointés présents avant de confirmer ce couple');
   if (!compat(parrain, filleul, camp))
-    throw new HttpError(409, 'La proposition ne respecte plus les règles de niveau ou de filière');
+    throw new HttpError(409, 'La proposition ne respecte plus la règle de filière');
   const [[{ n }]] = await c.query("SELECT COUNT(*) n FROM couples WHERE parrain_id = ? AND statut = 'valide'", [parrain.id]);
   if (n >= camp.capacite_parrain)
     throw new HttpError(409, 'La capacité de ce parrain est déjà atteinte');
+  const [[{ nb_filleul: nbFilleul }]] = await c.query("SELECT COUNT(*) nb_filleul FROM couples WHERE filleul_id = ? AND statut = 'valide'", [filleul.id]);
+  if (nbFilleul >= 2)
+    throw new HttpError(409, 'Ce filleul a déjà atteint la limite de deux parrains');
 }
 
 // ---------- Routes publiques ----------
@@ -159,7 +145,7 @@ app.get('/api/campagne', wrap(async (q, res) => {
 }));
 app.get('/api/projection', wrap(async (q, res) => res.json(await etat())));
 
-const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+const MAX_PHOTO_BYTES = 300 * 1024;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_PHOTO_BYTES, files: 1 } });
 const inscSchema = z.object({
   role: z.enum(['parrain', 'filleul']),
@@ -181,7 +167,7 @@ const isDuplicateKeyError = e => {
 
 app.post('/api/inscription', limitInsc,
   (req, res, next) => upload.single('photo')(req, res, e => e
-    ? next(new HttpError(400, e.code === 'LIMIT_FILE_SIZE' ? 'La photo dépasse 10 Mo. Choisissez une image plus petite.' : 'Photo invalide'))
+    ? next(new HttpError(400, e.code === 'LIMIT_FILE_SIZE' ? 'La photo dépasse 300 Ko. Choisissez une image plus petite.' : 'Photo invalide'))
     : next()),
   wrap(async (req, res) => {
     const p = inscSchema.safeParse(req.body);
@@ -242,6 +228,9 @@ app.get('/api/admin/stats', auth, wrap(async (q, res) => {
   const out = { parrain: { total: 0, valides: 0, attente: 0, presents: 0 }, filleul: { total: 0, valides: 0, attente: 0, presents: 0 } };
   r.forEach(x => { out[x.role] = { total: +x.total, valides: +x.valides, attente: +x.attente, presents: +x.presents }; });
   out.couples = (await pool.query('SELECT COUNT(*) n FROM couples'))[0][0].n;
+  out.filleulsSansParrain = (await pool.query(`SELECT COUNT(*) n FROM participants f
+    WHERE f.role = 'filleul' AND f.dossier = 'valide' AND f.present = TRUE
+      AND NOT EXISTS (SELECT 1 FROM couples k WHERE k.filleul_id = f.id AND k.statut IN ('propose','suspendu','valide'))`))[0][0].n;
   res.json(out);
 }));
 
@@ -258,7 +247,7 @@ app.get('/api/admin/audit', auth, wrap(async (q, res) => {
 
 const campSchema = z.object({
   phase: z.enum(PHASES).optional(),
-  capacite_parrain: z.number().int().min(1).max(5).optional(),
+  capacite_parrain: z.number().int().min(1).max(2).optional(),
   meme_filiere: z.boolean().optional(),
   niveau_superieur: z.boolean().optional()
 });
@@ -373,7 +362,14 @@ app.post('/api/admin/tirage', auth, wrap(async (req, res) => {
     if (!pars.length) throw new HttpError(409, 'Plus aucun parrain disponible');
     if (!fils.length) throw new HttpError(409, 'Plus aucun filleul disponible');
     const t = tirer(pars, fils, camp);
-    if (!t) throw new HttpError(409, 'Aucun couple possible avec les règles actuelles');
+    if (!t) {
+      const regles = [
+        camp.niveau_superieur ? 'parrain > filleul' : 'niveau libre',
+        camp.meme_filiere ? 'même filière' : 'filière libre',
+        `capacité max: ${camp.capacite_parrain}`
+      ].join(' · ');
+      throw new HttpError(409, `Aucun couple possible avec les règles actuelles (${regles}). Vérifie: dossiers validés, présences, niveau/filière et capacité du parrain.`);
+    }
     const [result] = await c.query("INSERT INTO couples (parrain_id, filleul_id, statut) VALUES (?, ?, 'propose')", [t.p.id, t.f.id]);
     await log(c, 'tirage', t.p.id, t.f.id);
     await audit(c, req.admin.id, 'couple.proposition', 'couple', result.insertId, null,
@@ -381,6 +377,69 @@ app.post('/api/admin/tirage', auth, wrap(async (req, res) => {
   });
   await diffuser();
   res.json(await etat());
+}));
+
+async function candidatsEquilibrage(c, camp, direction, sourceId = null) {
+  const [parrains] = await c.query(`SELECT p.id, p.nom, p.filiere, p.niveau,
+      (SELECT COUNT(*) FROM couples k WHERE k.parrain_id = p.id AND k.statut = 'valide') nb
+    FROM participants p WHERE p.role = 'parrain' AND p.dossier = 'valide' AND p.present = TRUE`);
+  const [filleuls] = await c.query(`SELECT p.id, p.nom, p.filiere, p.niveau,
+      (SELECT COUNT(*) FROM couples k WHERE k.filleul_id = p.id AND k.statut = 'valide') nb
+    FROM participants p WHERE p.role = 'filleul' AND p.dossier = 'valide' AND p.present = TRUE`);
+  const [rows] = await c.query("SELECT parrain_id, filleul_id FROM couples WHERE statut = 'valide'");
+  const dejaAssocies = (parrainId, filleulId) => rows.some(row => row.parrain_id === parrainId && row.filleul_id === filleulId);
+
+  if (direction === 'parrain') {
+    const sources = parrains.filter(parrain => Number(parrain.nb) === 1);
+    const source = sourceId == null ? null : sources.find(parrain => parrain.id === sourceId);
+    const candidats = source ? filleuls.filter(filleul =>
+      Number(source.nb) < camp.capacite_parrain && canAddSecondRelationship(source.nb, filleul.nb) &&
+      compat(source, filleul, camp) && !dejaAssocies(source.id, filleul.id)) : [];
+    return { sources, candidats };
+  }
+
+  const sources = filleuls.filter(filleul => Number(filleul.nb) === 1);
+  const source = sourceId == null ? null : sources.find(filleul => filleul.id === sourceId);
+  const candidats = source ? parrains.filter(parrain =>
+    Number(parrain.nb) < camp.capacite_parrain && canAddSecondRelationship(source.nb, parrain.nb) &&
+    compat(parrain, source, camp) && !dejaAssocies(parrain.id, source.id)) : [];
+  return { sources, candidats };
+}
+
+app.get('/api/admin/tirage/equilibrage', auth, wrap(async (req, res) => {
+  const direction = req.query.direction;
+  if (!['parrain', 'filleul'].includes(direction)) throw new HttpError(400, 'Direction invalide');
+  const sourceId = req.query.source_id == null ? null : Number(req.query.source_id);
+  if (sourceId !== null && !Number.isInteger(sourceId)) throw new HttpError(400, 'Identifiant invalide');
+  const camp = await getCampagne(); exigerCeremonie(camp);
+  if (await enAttente(pool) || await propositionSuspendue(pool)) throw new HttpError(409, 'Terminez la proposition en cours avant de modifier l’équilibrage');
+  res.json(await candidatsEquilibrage(pool, camp, direction, sourceId));
+}));
+
+app.post('/api/admin/tirage/equilibrage', auth, wrap(async (req, res) => {
+  const parsed = z.object({
+    direction: z.enum(['parrain', 'filleul']),
+    source_id: z.number().int().positive(),
+    candidat_id: z.number().int().positive()
+  }).safeParse(req.body);
+  if (!parsed.success) throw new HttpError(400, 'Choix d’équilibrage invalide');
+  const { direction, source_id: sourceId, candidat_id: candidatId } = parsed.data;
+  await tx(async c => {
+    const camp = await getCampagne(c); exigerCeremonie(camp);
+    if (await enAttente(c) || await propositionSuspendue(c)) throw new HttpError(409, 'Terminez la proposition en cours avant de modifier l’équilibrage');
+    const { sources, candidats } = await candidatsEquilibrage(c, camp, direction, sourceId);
+    const source = sources.find(person => person.id === sourceId);
+    const candidat = candidats.find(person => person.id === candidatId);
+    if (!source || !candidat) throw new HttpError(409, 'Ces participants ne sont plus disponibles ou ne respectent pas les règles');
+    const parrain = direction === 'parrain' ? source : candidat;
+    const filleul = direction === 'parrain' ? candidat : source;
+    const [result] = await c.query("INSERT INTO couples (parrain_id, filleul_id, statut) VALUES (?, ?, 'propose')", [parrain.id, filleul.id]);
+    await log(c, 'equilibrage', parrain.id, filleul.id);
+    await audit(c, req.admin.id, 'couple.equilibrage', 'couple', result.insertId, null,
+      { direction, parrain_id: parrain.id, filleul_id: filleul.id });
+  });
+  await diffuser();
+  res.json({ ...(await etat()), info: 'Proposition d’équilibrage créée. Vérifiez-la puis validez le lien.' });
 }));
 
 app.post('/api/admin/tirage/valider', auth, wrap(async (req, res) => {

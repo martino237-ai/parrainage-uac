@@ -128,7 +128,7 @@ function Dash({ camp, stats, run }) {
         {verrou && <p className="hint">Règles verrouillées depuis l’ouverture de la cérémonie.</p>}
         <label>Filleuls par parrain
           <select disabled={verrou} value={camp.capacite_parrain} onChange={e => set({ capacite_parrain: +e.target.value })}>
-            {[1, 2, 3, 4, 5].map(n => <option key={n}>{n}</option>)}
+                {[1, 2].map(n => <option key={n}>{n}</option>)}
           </select>
         </label>
         <label className="chk"><input type="checkbox" disabled={verrou} checked={!!camp.niveau_superieur} onChange={e => set({ niveau_superieur: e.target.checked })} />Le parrain est d’un niveau supérieur au filleul</label>
@@ -286,7 +286,7 @@ function Tirage({ camp, stats, run }) {
     <section>
       {!ouvert && <div className="err">La cérémonie n’est pas ouverte (phase actuelle : {PHL[camp.phase]}).</div>}
       <p><a href="/projection" target="_blank" rel="noreferrer">Ouvrir l’écran de projection dans un nouvel onglet</a></p>
-      <p>Filleuls présents sans parrain : <strong>{Math.max(0, stats.filleul.presents - stats.couples)}</strong>. Couples validés : <strong>{e ? e.total : 0}</strong></p>
+      <p>Filleuls présents sans parrain : <strong>{stats.filleulsSansParrain}</strong>. Couples validés : <strong>{e ? e.total : 0}</strong></p>
       {c ? <Duo c={c} /> : suspendu ? <><Duo c={suspendu} /><p className="err">Proposition suspendue : un membre est conservé jusqu’à disponibilité d’un remplaçant.</p></> : <p className="hint">Aucun couple en attente. Lancez un tirage.</p>}
       <div className="actions">
         <button className="pri big" disabled={!ouvert || !!c} onClick={() => go('/api/admin/tirage')}>Tirer un couple</button>
@@ -298,8 +298,84 @@ function Tirage({ camp, stats, run }) {
         <button disabled={!c} onClick={() => signalerAbsence('parrain')}>Le parrain est absent</button>
         <button disabled={!c} onClick={() => signalerAbsence('filleul')}>Le filleul est absent</button>
       </div>
+      <details className="noprint">
+        <summary>Équilibrer les effectifs avec un deuxième lien</summary>
+        <Equilibrage ouvert={ouvert} bloque={!!c || !!suspendu} capacite={camp.capacite_parrain} run={run} onPropose={d => { setInfo(d.info); setE(d); }} />
+      </details>
       {info && <div className="err">{info}</div>}
     </section>
+  );
+}
+
+function Equilibrage({ ouvert, bloque, capacite, run, onPropose }) {
+  const [direction, setDirection] = useState('parrain');
+  const [sources, setSources] = useState([]);
+  const [candidats, setCandidats] = useState([]);
+  const [sourceId, setSourceId] = useState('');
+  const [candidatId, setCandidatId] = useState('');
+  const [erreur, setErreur] = useState('');
+  const [chargementSources, setChargementSources] = useState(false);
+  const [chargementCandidats, setChargementCandidats] = useState(false);
+  const sourceRole = direction === 'parrain' ? 'parrain' : 'filleul';
+  const candidatRole = direction === 'parrain' ? 'filleul' : 'parrain';
+
+  useEffect(() => {
+    let active = true;
+    setSourceId(''); setCandidatId(''); setCandidats([]); setErreur('');
+    if (!ouvert || bloque) { setSources([]); setChargementSources(false); return () => { active = false; }; }
+    setChargementSources(true);
+    api('/api/admin/tirage/equilibrage?' + new URLSearchParams({ direction }))
+      .then(data => { if (active) { setSources(data.sources); setChargementSources(false); } })
+      .catch(error => { if (active) { setErreur(error.message); setChargementSources(false); } });
+    return () => { active = false; };
+  }, [direction, ouvert, bloque]);
+
+  useEffect(() => {
+    let active = true;
+    setCandidatId(''); setCandidats([]); setErreur('');
+    if (!sourceId || !ouvert || bloque) { setChargementCandidats(false); return () => { active = false; }; }
+    setChargementCandidats(true);
+    api('/api/admin/tirage/equilibrage?' + new URLSearchParams({ direction, source_id: sourceId }))
+      .then(data => { if (active) { setCandidats(data.candidats); setChargementCandidats(false); } })
+      .catch(error => { if (active) { setErreur(error.message); setChargementCandidats(false); } });
+    return () => { active = false; };
+  }, [direction, sourceId, ouvert, bloque]);
+
+  const proposer = () => run(async () => {
+    const data = await api('/api/admin/tirage/equilibrage', {
+      method: 'POST', body: { direction, source_id: Number(sourceId), candidat_id: Number(candidatId) }
+    });
+    onPropose(data);
+  });
+
+  return (
+    <div className="actions">
+      <label>Ajouter un deuxième
+        <select value={direction} disabled={!ouvert || bloque} onChange={event => setDirection(event.target.value)}>
+          <option value="parrain">filleul à un parrain</option>
+          <option value="filleul">parrain à un filleul</option>
+        </select>
+      </label>
+      <label>{sourceRole === 'parrain' ? 'Parrain ayant déjà un filleul' : 'Filleul ayant déjà un parrain'}
+        <select value={sourceId} disabled={!ouvert || bloque} onChange={event => setSourceId(event.target.value)}>
+          <option value="">Choisir…</option>
+          {sources.map(person => <option key={person.id} value={person.id}>{person.nom} · 1/{sourceRole === 'parrain' ? capacite : 2} liens</option>)}
+        </select>
+      </label>
+      <label>{candidatRole === 'parrain' ? 'Deuxième parrain' : 'Deuxième filleul'}
+        <select value={candidatId} disabled={!sourceId || !ouvert || bloque} onChange={event => setCandidatId(event.target.value)}>
+          <option value="">Choisir…</option>
+          {candidats.map(person => <option key={person.id} value={person.id}>{person.nom} · {person.niveau} · {person.nb}/{candidatRole === 'parrain' ? capacite : 2} liens</option>)}
+        </select>
+      </label>
+      <button className="pri" disabled={!ouvert || bloque || !sourceId || !candidatId} onClick={proposer}>
+        Proposer ce lien
+      </button>
+      {erreur && <p className="err" role="alert">{erreur}</p>}
+      {!bloque && ouvert && !chargementSources && !erreur && !sources.length && <p className="hint">Aucune personne n’a exactement un lien actif à compléter dans ce sens.</p>}
+      {!bloque && sourceId && !chargementCandidats && !erreur && !candidats.length && <p className="hint">Aucun candidat présent et compatible ne peut recevoir ce deuxième lien.</p>}
+      {bloque && <p className="hint">Validez ou terminez la proposition en cours avant de rééquilibrer.</p>}
+    </div>
   );
 }
 
@@ -361,6 +437,7 @@ const ACTIONS_AUDIT = {
   'campagne.phase': 'Phase modifiée',
   'campagne.regles': 'Règles modifiées',
   'couple.proposition': 'Couple proposé',
+    'couple.equilibrage': 'Lien ajouté pour équilibrer les effectifs',
   'couple.validation': 'Couple validé',
   'couple.absence.parrain': 'Parrain déclaré absent',
   'couple.absence.filleul': 'Filleul déclaré absent',

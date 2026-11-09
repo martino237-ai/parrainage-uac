@@ -1,10 +1,20 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+require('dotenv').config();
 
 const BASE_URL = process.env.TEST_BASE_URL || 'http://127.0.0.1:4001';
+const testHost = new URL(BASE_URL).hostname;
+if (!['127.0.0.1', 'localhost', '::1'].includes(testHost)) {
+  throw new Error('Tests refusés : TEST_BASE_URL doit pointer vers un serveur local.');
+}
 
-if (process.env.DB_NAME !== 'parrainage_uac_test') {
+const databaseUrl = process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || process.env.PG_DATABASE_URL;
+let postgresDatabase = null;
+if (databaseUrl) {
+  try { postgresDatabase = decodeURIComponent(new URL(databaseUrl).pathname.slice(1)); } catch {}
+}
+if (databaseUrl ? postgresDatabase !== 'parrainage_uac_test' : process.env.DB_NAME !== 'parrainage_uac_test') {
   throw new Error('Tests refusés : DB_NAME doit être parrainage_uac_test.');
 }
 
@@ -34,6 +44,16 @@ async function main() {
   const headers = { Authorization: `Bearer ${token}` };
   const jsonHeaders = { ...headers, 'Content-Type': 'application/json' };
 
+  const rules = await request('/api/admin/campagne', {
+    method: 'PUT', headers: jsonHeaders,
+    body: JSON.stringify({ capacite_parrain: 2, niveau_superieur: true, meme_filiere: false })
+  });
+  await expectStatus(rules, 200, 'Les règles de test doivent pouvoir être configurées avant la cérémonie');
+  const campaign = await (await request('/api/campagne')).json();
+  assert.equal(Number(campaign.capacite_parrain), 2, 'Un parrain doit pouvoir accueillir deux filleuls');
+  assert.equal(Boolean(campaign.niveau_superieur), true, 'Le parrain doit être de niveau supérieur');
+  assert.equal(Boolean(campaign.meme_filiere), false, 'La filière ne doit pas bloquer le test');
+
   const photoBytes = fs.readFileSync(path.join(__dirname, 'logo.jpg'));
   async function register({ matricule, role = 'filleul', niveau = 'L1', validPhoto = true, oversizedPhoto = false }) {
     const form = new FormData();
@@ -54,6 +74,11 @@ async function main() {
   const registration = await register({ matricule: 'TEST-0001' });
   await expectStatus(registration, 201, 'Une inscription avec photo valide doit réussir');
 
+  await expectStatus(await register({ matricule: 'TEST-PARRAIN-L1', role: 'parrain', niveau: 'L1' }), 400,
+    'Un parrain doit être au moins en L2 quand la règle de niveau supérieur est active');
+  await expectStatus(await register({ matricule: 'TEST-FILLEUL-M2', role: 'filleul', niveau: 'M2' }), 400,
+    'Un filleul ne peut pas être en M2 quand la règle de niveau supérieur est active');
+
   const invalidPhoto = await register({ matricule: 'TEST-IMAGE', validPhoto: false });
   await expectStatus(invalidPhoto, 400, 'Un fichier qui n’est pas une vraie image doit être refusé');
   const oversizedPhoto = await register({ matricule: 'TEST-LARGE', oversizedPhoto: true });
@@ -64,7 +89,8 @@ async function main() {
     { matricule: 'TEST-0003', role: 'parrain', niveau: 'L2' },
     { matricule: 'TEST-0004', role: 'parrain', niveau: 'L2' },
     { matricule: 'TEST-0005', role: 'parrain', niveau: 'L2' },
-    { matricule: 'TEST-0006', role: 'filleul', niveau: 'L1' }
+    { matricule: 'TEST-0006', role: 'filleul', niveau: 'L1' },
+    { matricule: 'TEST-0007', role: 'filleul', niveau: 'L1' }
   ]) {
     await expectStatus(await register(participant), 201, `L’inscription ${participant.matricule} doit réussir`);
   }
@@ -75,7 +101,7 @@ async function main() {
   await expectStatus(participantsResponse, 200, 'La liste des participants doit être réservée au comité');
   const participants = await participantsResponse.json();
   const participantByMatricule = new Map(participants.map(row => [row.matricule, row]));
-  for (const matricule of ['TEST-0001', 'TEST-0002', 'TEST-0003', 'TEST-0004', 'TEST-0005', 'TEST-0006']) {
+  for (const matricule of ['TEST-0001', 'TEST-0002', 'TEST-0003', 'TEST-0004', 'TEST-0005', 'TEST-0006', 'TEST-0007']) {
     assert.ok(participantByMatricule.has(matricule), `Le dossier ${matricule} doit être présent`);
   }
 
@@ -117,7 +143,7 @@ async function main() {
     body: JSON.stringify({ phase: 'inscriptions' })
   });
   await expectStatus(backwardsTransition, 409, 'Une phase clôturée ne doit pas pouvoir être rouverte');
-  for (const matricule of ['TEST-0002', 'TEST-0003', 'TEST-0004', 'TEST-0005', 'TEST-0006']) {
+  for (const matricule of ['TEST-0002', 'TEST-0003', 'TEST-0004', 'TEST-0005', 'TEST-0006', 'TEST-0007']) {
     await updateDossier(participantByMatricule.get(matricule).id, 'valide');
   }
 
@@ -125,7 +151,7 @@ async function main() {
   await expectStatus(lateRegistration, 403, 'Les nouvelles inscriptions doivent être bloquées après clôture');
   await transition('pointage');
 
-  for (const matricule of ['TEST-0002', 'TEST-0003', 'TEST-0004', 'TEST-0005', 'TEST-0006']) {
+  for (const matricule of ['TEST-0002', 'TEST-0003', 'TEST-0004', 'TEST-0005', 'TEST-0006', 'TEST-0007']) {
     const id = participantByMatricule.get(matricule).id;
     const response = await request(`/api/admin/participants/${id}/present`, {
       method: 'PATCH',
@@ -154,37 +180,50 @@ async function main() {
   assert.equal(replacementState.propose.filleul.id, retainedFilleul, 'Le filleul présent doit être conservé');
   assert.notEqual(replacementState.propose.parrain.id, replacedParrain, 'Seul le parrain absent doit être remplacé');
 
+  const secondParrainId = replacementState.propose.parrain.id;
   const validation = await request('/api/admin/tirage/valider', { method: 'POST', headers });
   await expectStatus(validation, 200, 'Un couple encore admissible doit pouvoir être validé');
   const validatedState = await validation.json();
   assert.equal(validatedState.total, 1, 'Le couple validé doit être compté');
 
-  await expectStatus(await request('/api/admin/tirage', { method: 'POST', headers }), 200,
-    'Un deuxième couple doit pouvoir être proposé avec les personnes encore disponibles');
-  const secondProposal = await (await request('/api/projection')).json();
-  assert.ok(secondProposal.propose);
-  const suspendedFilleul = secondProposal.propose.filleul.id;
-  const secondAbsence = await request('/api/admin/tirage/absent', {
-    method: 'POST',
-    headers: jsonHeaders,
-    body: JSON.stringify({ qui: 'parrain', motif: 'Aucun autre parrain disponible dans le test' })
-  });
-  await expectStatus(secondAbsence, 200, 'La proposition doit être conservée si aucun remplaçant n’existe');
-  const suspendedState = await secondAbsence.json();
-  assert.equal(suspendedState.propose, null, 'Une proposition sans remplaçant ne doit pas rester validable');
-  assert.equal(suspendedState.suspendu.filleul.id, suspendedFilleul, 'Le filleul présent doit rester dans la proposition suspendue');
-  await expectStatus(await request(`/api/photo/${suspendedFilleul}`), 404,
-    'Les photos d’une proposition suspendue ne doivent pas être publiques');
+  const loadBalanceOptions = async (direction, sourceId) => {
+    const query = new URLSearchParams({ direction, ...(sourceId ? { source_id: sourceId } : {}) });
+    const response = await request('/api/admin/tirage/equilibrage?' + query, { headers });
+    await expectStatus(response, 200, `Les options d’équilibrage ${direction} doivent être accessibles`);
+    return response.json();
+  };
+  const proposerLien = async (direction, sourceId, candidatId) => {
+    const response = await request('/api/admin/tirage/equilibrage', {
+      method: 'POST', headers: jsonHeaders,
+      body: JSON.stringify({ direction, source_id: sourceId, candidat_id: candidatId })
+    });
+    await expectStatus(response, 200, `La proposition d’équilibrage ${direction} doit réussir`);
+    const state = await response.json();
+    assert.ok(state.propose, 'Le lien choisi doit être proposé avant sa validation');
+    await expectStatus(await request('/api/admin/tirage/valider', { method: 'POST', headers }), 200,
+      'Le lien d’équilibrage doit pouvoir être validé');
+  };
 
-  const resume = await request('/api/admin/tirage/reprendre', {
-    method: 'POST',
-    headers: jsonHeaders,
-    body: JSON.stringify({ motif: 'Nouvelle tentative contrôlée' })
-  });
-  await expectStatus(resume, 200, 'Une reprise sans remplaçant doit conserver un état cohérent');
-  const resumeState = await resume.json();
-  assert.equal(resumeState.suspendu.filleul.id, suspendedFilleul, 'Une reprise infructueuse doit conserver la personne présente');
-  assert.match(resumeState.info, /Aucun remplaçant/);
+  const parrainOptions = await loadBalanceOptions('parrain');
+  assert.ok(parrainOptions.sources.some(person => person.id === secondParrainId),
+    'Le parrain du premier couple doit pouvoir être sélectionné pour recevoir un deuxième filleul');
+  const filleulCandidates = await loadBalanceOptions('parrain', secondParrainId);
+  assert.ok(filleulCandidates.candidats.length, 'Un filleul éligible doit être proposé au parrain');
+  await proposerLien('parrain', secondParrainId, filleulCandidates.candidats[0].id);
+
+  const secondParrainOptions = await loadBalanceOptions('filleul');
+  assert.ok(secondParrainOptions.sources.some(person => person.id === retainedFilleul),
+    'Le filleul du premier couple doit pouvoir être sélectionné pour recevoir un deuxième parrain');
+  const parrainCandidates = await loadBalanceOptions('filleul', retainedFilleul);
+  assert.ok(parrainCandidates.candidats.length, 'Un deuxième parrain éligible doit être proposé au filleul');
+  await proposerLien('filleul', retainedFilleul, parrainCandidates.candidats[0].id);
+
+  const parrainLimit = await loadBalanceOptions('parrain');
+  assert.ok(!parrainLimit.sources.some(person => person.id === secondParrainId),
+    'Un parrain ayant déjà deux filleuls ne peut pas être sélectionné une troisième fois');
+  const filleulLimit = await loadBalanceOptions('filleul');
+  assert.ok(!filleulLimit.sources.some(person => person.id === retainedFilleul),
+    'Un filleul ayant déjà deux parrains ne peut pas être sélectionné une troisième fois');
 
   const auditResponse = await request('/api/admin/audit', { headers });
   await expectStatus(auditResponse, 200, 'Le journal doit être accessible au comité');
@@ -194,11 +233,12 @@ async function main() {
     'Le rejet et son motif doivent être journalisés');
   assert.ok(entries.some(row => row.action === 'couple.remplacement' && row.reason === 'Absence vérifiée pendant le test'),
     'Le remplacement et son motif doivent être journalisés');
-  assert.ok(entries.some(row => row.action === 'couple.validation'), 'La validation doit être journalisée');
-  assert.ok(entries.some(row => row.action === 'couple.remplacement.indisponible'),
-    'Une absence sans remplaçant doit être journalisée');
+  assert.equal(entries.filter(row => row.action === 'couple.validation').length, 3,
+    'Les trois validations doivent être journalisées');
+  assert.equal(entries.filter(row => row.action === 'couple.equilibrage').length, 2,
+    'Les deux choix d’équilibrage doivent être journalisés');
 
-  console.log('Tests d’intégration réussis : accès admin, inscription, contrôle photo, doublon, rejet motivé, phases, pointage, tirage admissible, remplacement individuel, suspension, reprise, validation et audit.');
+  console.log('Tests d’intégration réussis : inscriptions, validation, pointage, cérémonie, remplacement et choix admin des deuxièmes liens dans les deux sens, limites et audit.');
 }
 
 main().catch(error => {

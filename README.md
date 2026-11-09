@@ -65,7 +65,7 @@ cd ../backend && npm start   -> http://localhost:4000
 - Une inscription par matricule ; photo JPEG/PNG compressée à 300 Ko maximum côté navigateur et limitée côté serveur.
 - Les inscriptions ne marchent que dans la phase « inscriptions » ; les phases avancent d'une étape à la fois.
 - Seuls les dossiers validés ET présents sont tirés.
-- Un filleul n'a qu'un parrain (contrainte unique SQL) ; un parrain a au plus N filleuls (réglable 1 à 5).
+- Un parrain et un filleul peuvent chacun avoir au plus deux liens ; pendant la cérémonie, le comité peut proposer manuellement un deuxième lien dans l’un ou l’autre sens.
 - Les parrains qui ont le moins de filleuls sont tirés en premier.
 - Règles optionnelles : parrain d'un niveau supérieur, même filière.
 - Un seul couple en attente à la fois ; tirages et validations en transaction verrouillée (aucun doublon possible).
@@ -78,4 +78,4 @@ cd ../backend && npm start   -> http://localhost:4000
 
 ## Vérifications d’intégration
 
-Le script `backend/test-workflows.js` exerce l’API contre une base de test dédiée. Il refuse toute exécution si `DB_NAME` n’est pas exactement `parrainage_uac_test`. Créez cette base vide, appliquez `database/schema.sql`, créez un administrateur de test avec `npm run seed-admin`, puis lancez le backend sur le port 4001 avec `DB_NAME=parrainage_uac_test`. Dans un autre terminal configuré avec les mêmes variables et `TEST_BASE_URL=http://127.0.0.1:4001`, lancez `npm run test:integration`. Les tests couvrent l’authentification, les inscriptions, les doublons, les motifs, les phases, le pointage, le tirage, le remplacement individuel et la suspension en absence de remplaçant.
+Le script `backend/test-workflows.js` exerce l’API contre une base de test dédiée et un serveur local. Il refuse toute exécution si la base n’est pas `parrainage_uac_test` ou si `TEST_BASE_URL` ne pointe pas vers localhost. Créez cette base vide, appliquez `database/schema.sql`, créez un administrateur de test avec `npm run seed-admin`, puis lancez le backend sur le port 4001. Dans un autre terminal configuré pour cette même base et `TEST_BASE_URL=http://127.0.0.1:4001`, lancez `npm run test:integration`. Les tests couvrent les inscriptions, les doublons, les règles de niveau, les phases, le pointage, la cérémonie, le remplacement, deux filleuls par parrain et la capacité maximale.
