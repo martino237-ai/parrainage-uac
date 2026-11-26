@@ -80,14 +80,8 @@ button.big { padding: .9rem 1.4rem; font-size: 1.02rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .6rem; margin: .75rem 0; }
 .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .5rem; margin-bottom: 1rem; }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem; background: rgba(255,255,255,.87); border: 1px solid rgba(17,61,51,.08); border-radius: 16px; padding: .75rem; margin-bottom: .5rem; box-shadow: 0 12px 18px rgba(16,30,25,.03); }
-.herbergement-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
-.herbergement-card { position: relative; padding: 1rem; border-radius: 18px; background: linear-gradient(180deg, rgba(255,255,255,.96), rgba(245,247,240,.96)); border: 1px solid rgba(17,61,51,.07); box-shadow: 0 14px 28px rgba(17, 36, 29, .05); }
-.herbergement-badge { display: inline-flex; align-items: center; padding: .28rem .55rem; border-radius: 999px; background: rgba(53, 143, 108, .12); color: #1d745f; font-size: .63rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
-.herbergement-badge.warn { background: rgba(209, 134, 54, .12); color: #a56018; }
-.herbergement-badge.info { background: rgba(102, 135, 214, .12); color: #3a60b6; }
-.herbergement-card h3 { margin: .7rem 0 .25rem; color: var(--nuit); font-size: .96rem; }
-.herbergement-card strong { color: var(--forest); font-size: 1.4rem; }
-.herbergement-list { margin: 0; padding-left: 1rem; display: grid; gap: .45rem; color: var(--gris); }
+.academic-guide h3 { margin: 0; color: var(--forest); }
+.academic-guide ul { margin: 0; padding-left: 1.15rem; display: grid; gap: .45rem; color: var(--gris); }
 .row img { width: 52px; height: 62px; object-fit: cover; border-radius: 10px; background: var(--trait); }
 .grow { flex: 1 1 200px; min-width: 0; }
 .tag { font-size: .78rem; padding: .2rem .55rem; border-radius: 999px; background: rgba(126, 150, 92, .1); border: 1px solid rgba(126,150,92,.2); }

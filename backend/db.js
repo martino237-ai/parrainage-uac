@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ path: process.env.DOTENV_CONFIG_PATH || '.env' });
 
 const usePostgres = !!(process.env.DB_DRIVER === 'postgres' || process.env.DATABASE_URL || process.env.SUPABASE_DB_URL);
 
@@ -69,6 +69,7 @@ if (usePostgres) {
           return buildPgResult(sql, result);
         },
         async beginTransaction() { await client.query('BEGIN'); },
+        async beginSnapshot() { await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'); },
         async commit() { await client.query('COMMIT'); },
         async rollback() { await client.query('ROLLBACK'); },
         release() { client.release(); }

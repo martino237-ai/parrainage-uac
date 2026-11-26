@@ -205,9 +205,9 @@ export default function Inscription() {
                 <small>Une expérience organisée, claire et respectueuse.</small>
               </div>
               <div className="enroll-highlight-item">
-                <span className="enroll-highlight-badge alt">Hébergement</span>
-                <strong>Logement préparé</strong>
-                <small>Les chambres et le suivi sont déjà pensés pour l’accueil.</small>
+                <span className="enroll-highlight-badge alt">Mentorat</span>
+                <strong>Repères académiques</strong>
+                <small>Un étudiant expérimenté aide le nouvel arrivant à prendre ses marques.</small>
               </div>
               <div className="enroll-highlight-item">
                 <span className="enroll-highlight-badge soft">Logistique</span>

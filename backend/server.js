@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ path: process.env.DOTENV_CONFIG_PATH || '.env' });
 const path = require('path'), fs = require('fs'), http = require('http');
 const express = require('express'), cors = require('cors'), helmet = require('helmet');
 const rateLimit = require('express-rate-limit'), jwt = require('jsonwebtoken'), bcrypt = require('bcryptjs');
@@ -6,10 +6,17 @@ const multer = require('multer'), { z } = require('zod'), { Server } = require('
 const pool = require('./db');
 const { ensureSchema } = require('./migrate');
 const { canAddSecondRelationship, compatible: compat, tirer } = require('./tirage-rules');
+const { createBackup } = require('./backup');
+const { assertJwtSecret } = require('./config');
 
 const PORT = process.env.PORT || 4000;
 const SECRET = process.env.JWT_SECRET;
-if (!SECRET || SECRET.length < 16) { console.error('JWT_SECRET manquant ou trop court (16 caractères min.)'); process.exit(1); }
+try {
+  assertJwtSecret(SECRET);
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
 const FRONT = [...new Set([...(process.env.FRONT_URL || 'http://localhost:5173').split(',').map(s => s.trim()).filter(Boolean), ...(process.env.CORS_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean)])];
 const PHASES = ['inscriptions', 'closes', 'pointage', 'ceremonie', 'termine'];
 const NIVEAUX = ['L1', 'L2', 'L3', 'M1', 'M2'];
@@ -269,6 +276,15 @@ app.put('/api/admin/campagne', auth, wrap(async (req, res) => {
         const [rows] = await c.query("SELECT role, COUNT(*) n FROM participants WHERE dossier = 'valide' AND present = TRUE GROUP BY role");
         const m = Object.fromEntries(rows.map(r => [r.role, r.n]));
         if (!m.parrain || !m.filleul) throw new HttpError(409, 'Il faut au moins un parrain et un filleul présents');
+        let backup;
+        try {
+          backup = await createBackup(pool);
+        } catch (error) {
+          console.error('Sauvegarde pré-cérémonie impossible :', error);
+          throw new HttpError(503, 'Ouverture refusée : la sauvegarde pré-cérémonie a échoué. Vérifiez le stockage persistant et réessayez.');
+        }
+        await audit(c, req.admin.id, 'campagne.sauvegarde-ceremonie', 'campagne', 1, null,
+          { fichier: backup.filename, taille: backup.bytes, lignes: backup.rows });
       }
     }
     const sets = [], vals = [];
@@ -588,7 +604,16 @@ app.use((e, req, res, next) => {
 });
 
 ensureSchema()
-  .then(() => server.listen(PORT, () => console.log('Parrainage UAC : http://localhost:' + PORT)))
+  .then(async () => {
+    const restored = await etat();
+    if (restored.propose || restored.suspendu) {
+      console.log('Proposition de cérémonie restaurée depuis la base de données.');
+    }
+    server.listen(PORT, () => {
+      io.emit('etat', restored);
+      console.log('Parrainage UAC : http://localhost:' + PORT);
+    });
+  })
   .catch(error => {
     console.error('Échec de préparation de la base de données :', error.message);
     const isNetReach = error && (error.code === 'ENETUNREACH' || /ENETUNREACH|EAI_AGAIN|ECONNREFUSED/i.test(String(error.message)));

@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-require('dotenv').config();
+const { gunzipSync } = require('node:zlib');
+require('dotenv').config({ path: process.env.DOTENV_CONFIG_PATH || '.env' });
 
 const BASE_URL = process.env.TEST_BASE_URL || 'http://127.0.0.1:4001';
 const testHost = new URL(BASE_URL).hostname;
@@ -17,6 +18,7 @@ if (databaseUrl) {
 if (databaseUrl ? postgresDatabase !== 'parrainage_uac_test' : process.env.DB_NAME !== 'parrainage_uac_test') {
   throw new Error('Tests refusés : DB_NAME doit être parrainage_uac_test.');
 }
+const pool = require('./db');
 
 async function request(endpoint, options) {
   return fetch(`${BASE_URL}${endpoint}`, options);
@@ -30,8 +32,13 @@ async function expectStatus(response, expected, message) {
 }
 
 async function main() {
+  const health = await request('/api/health');
+  await expectStatus(health, 200, 'Le serveur de test doit répondre');
+  assert.equal((await health.json()).ok, true, 'Le contrôle de santé doit indiquer que le serveur fonctionne');
+
   const anonymous = await request('/api/admin/audit');
   await expectStatus(anonymous, 401, 'Le journal doit être protégé');
+  await expectStatus(await request('/api/admin/participants'), 401, 'Les dossiers doivent être protégés');
 
   const login = await request('/api/admin/login', {
     method: 'POST',
@@ -73,6 +80,10 @@ async function main() {
 
   const registration = await register({ matricule: 'TEST-0001' });
   await expectStatus(registration, 201, 'Une inscription avec photo valide doit réussir');
+  const unpaired = await (await request('/api/admin/participants', { headers })).json();
+  const unpairedParticipant = unpaired.find(row => row.matricule === 'TEST-0001');
+  await expectStatus(await request(`/api/photo/${unpairedParticipant.id}`), 404,
+    'La photo d’un participant sans couple ne doit pas être publique');
 
   await expectStatus(await register({ matricule: 'TEST-PARRAIN-L1', role: 'parrain', niveau: 'L1' }), 400,
     'Un parrain doit être au moins en L2 quand la règle de niveau supérieur est active');
@@ -185,6 +196,19 @@ async function main() {
   await expectStatus(validation, 200, 'Un couple encore admissible doit pouvoir être validé');
   const validatedState = await validation.json();
   assert.equal(validatedState.total, 1, 'Le couple validé doit être compté');
+  await expectStatus(await request(`/api/photo/${validatedState.dernier.parrain.id}`), 200,
+    'La photo d’un couple affiché doit être publique');
+  let duplicatePairRejected = false;
+  try {
+    const [result] = await pool.query(
+      "INSERT INTO couples (parrain_id, filleul_id, statut) VALUES (?, ?, 'valide')",
+      [validatedState.dernier.parrain.id, validatedState.dernier.filleul.id]
+    );
+    await pool.query('DELETE FROM couples WHERE id = ?', [result.insertId]);
+  } catch (error) {
+    duplicatePairRejected = ['ER_DUP_ENTRY', '23505'].includes(error.code);
+  }
+  assert.equal(duplicatePairRejected, true, 'La base doit interdire deux fois la même relation parrain-filleul');
 
   const loadBalanceOptions = async (direction, sourceId) => {
     const query = new URLSearchParams({ direction, ...(sourceId ? { source_id: sourceId } : {}) });
@@ -237,11 +261,20 @@ async function main() {
     'Les trois validations doivent être journalisées');
   assert.equal(entries.filter(row => row.action === 'couple.equilibrage').length, 2,
     'Les deux choix d’équilibrage doivent être journalisés');
+  const backupEntry = entries.find(row => row.action === 'campagne.sauvegarde-ceremonie');
+  assert.ok(backupEntry, 'La sauvegarde doit être inscrite au journal avant la cérémonie');
+  const backupDirectory = process.env.BACKUP_DIR || path.join(__dirname, 'backups');
+  const backupFile = path.resolve(backupDirectory, backupEntry.details.fichier);
+  const snapshot = JSON.parse(gunzipSync(fs.readFileSync(backupFile)).toString('utf8'));
+  assert.equal(snapshot.format, 1, 'La sauvegarde doit avoir le format attendu');
+  assert.equal(snapshot.tables.campagne[0].phase, 'pointage',
+    'La sauvegarde doit représenter la base juste avant l’ouverture de la cérémonie');
+  fs.rmSync(backupFile);
 
-  console.log('Tests d’intégration réussis : inscriptions, validation, pointage, cérémonie, remplacement et choix admin des deuxièmes liens dans les deux sens, limites et audit.');
+  console.log('Tests d’intégration réussis : santé, accès, confidentialité des photos, inscriptions, tirage, contraintes SQL, sauvegarde, remplacement, équilibrage et audit.');
 }
 
 main().catch(error => {
   console.error(error);
   process.exitCode = 1;
-});
+}).finally(() => pool.end());

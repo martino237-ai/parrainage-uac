@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS couples (
   statut ENUM('propose','suspendu','valide') NOT NULL DEFAULT 'propose',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   validated_at TIMESTAMP NULL,
+  UNIQUE KEY uq_couple_pair (parrain_id, filleul_id),
   KEY idx_parrain (parrain_id),
   KEY idx_filleul (filleul_id),
   FOREIGN KEY (parrain_id) REFERENCES participants(id),

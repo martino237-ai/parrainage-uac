@@ -63,7 +63,7 @@ function Panel({ sortir }) {
   };
 
   if (!camp || !stats) return <main className="page"><p>{msg || 'Chargement…'}</p></main>;
-  const Tab = { dash: Dash, parts: Parts, tirage: Tirage, couples: Couples, journal: Journal, heb: Hebergement }[tab];
+  const Tab = { dash: Dash, parts: Parts, tirage: Tirage, couples: Couples, guide: GuideAcademique, journal: Journal }[tab];
   return (
     <main className="page wide">
       <header className="bar">
@@ -72,7 +72,7 @@ function Panel({ sortir }) {
         <button className="ghost" onClick={sortir}>Se déconnecter</button>
       </header>
       <nav className="tabs">
-        {[['dash', 'Tableau de bord'], ['parts', 'Inscrits'], ['tirage', 'Tirage'], ['couples', 'Couples'], ['heb', 'Hébergement'], ['journal', 'Journal d’audit']].map(([k, l]) => (
+        {[['dash', 'Tableau de bord'], ['parts', 'Inscrits'], ['tirage', 'Tirage'], ['couples', 'Couples'], ['guide', 'Guide académique'], ['journal', 'Journal d’audit']].map(([k, l]) => (
           <button key={k} className={tab === k ? 'on' : ''} onClick={() => { setMsg(''); setTab(k); }}>{l}</button>
         ))}
       </nav>
@@ -139,38 +139,47 @@ function Dash({ camp, stats, run }) {
   );
 }
 
-function Hebergement() {
-  const stays = [
-    { title: 'Chambres principales', count: '36 lits', status: 'Disponible', accent: 'ok' },
-    { title: 'Accueil VIP / cas spéciaux', count: '8 places', status: 'À confirmer', accent: 'warn' },
-    { title: 'Accueil femmes / hommes', count: '2 ailes', status: 'Préparé', accent: 'ok' },
-    { title: 'Restaurant & petit-déjeuner', count: '2 services', status: 'Planifié', accent: 'info' }
-  ];
-
-  const tasks = [
-    'Vérifier la liste des arrivants et leur sexe',
-    'Préparer les cartons d’accueil et les clés',
-    'Contrôler les besoins alimentaires et cas particuliers',
-    'Finaliser la planification des chambres et des espaces communs'
-  ];
-
+function GuideAcademique() {
   return (
-    <section>
-      <div className="herbergement-grid">
-        {stays.map(item => (
-          <div key={item.title} className="herbergement-card">
-            <span className={`herbergement-badge ${item.accent}`}>{item.status}</span>
-            <h3>{item.title}</h3>
-            <strong>{item.count}</strong>
-          </div>
-        ))}
-      </div>
-
+    <section className="academic-guide">
       <div className="card">
-        <h2>Plan d’hébergement prêt à finaliser</h2>
-        <ul className="herbergement-list">
-          {tasks.map(task => <li key={task}>{task}</li>)}
-        </ul>
+        <span className="eyebrow">TRANSMETTRE · ACCOMPAGNER · ORIENTER</span>
+        <h2>Un étudiant expérimenté aide le nouvel arrivant à prendre ses repères.</h2>
+        <p className="hint">Le parrain partage son expérience d’études et aide son filleul à devenir autonome. Il ne remplace ni les enseignants ni les services officiels de l’Université.</p>
+      </div>
+      <div className="grid2">
+        <article className="card">
+          <h3>1. Première rencontre</h3>
+          <ul>
+            <li>Faire connaissance et convenir d’un moyen de contact respectueux.</li>
+            <li>Écouter les questions et les objectifs du nouvel étudiant.</li>
+            <li>Présenter son parcours et ses propres méthodes, sans imposer une seule façon de réussir.</li>
+          </ul>
+        </article>
+        <article className="card">
+          <h3>2. Prendre ses repères</h3>
+          <ul>
+            <li>Expliquer les habitudes d’étude et l’organisation d’une semaine de cours.</li>
+            <li>Aider à repérer les ressources officielles utiles : scolarité, bibliothèque et services étudiants.</li>
+            <li>Encourager le filleul à vérifier les horaires, règles et informations auprès des sources de l’Université.</li>
+          </ul>
+        </article>
+        <article className="card">
+          <h3>3. Accompagner les études</h3>
+          <ul>
+            <li>Fixer ensemble un prochain point de suivi et des objectifs réalistes.</li>
+            <li>Partager des conseils de planification, de prise de notes et de préparation aux évaluations.</li>
+            <li>Orienter vers un enseignant ou un service compétent quand la question dépasse son expérience.</li>
+          </ul>
+        </article>
+        <article className="card">
+          <h3>4. Garder une relation saine</h3>
+          <ul>
+            <li>Respecter la confidentialité, les limites personnelles et le temps de chacun.</li>
+            <li>Guider sans faire les travaux à la place du filleul ni promettre de résultats.</li>
+            <li>Prévenir le comité si le lien ne fonctionne pas ou si un accompagnement officiel est nécessaire.</li>
+          </ul>
+        </article>
       </div>
     </section>
   );

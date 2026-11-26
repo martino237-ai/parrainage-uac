@@ -1,4 +1,5 @@
 node_modules/
 **/.env
 frontend/dist/
-backend/backups/
+backend/backups*/
+backend/.env.test

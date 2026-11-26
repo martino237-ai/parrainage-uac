@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ path: process.env.DOTENV_CONFIG_PATH || '.env' });
 const pool = require('./db');
 
 async function ensureColumn(table, column, definition) {
@@ -79,6 +79,12 @@ async function ensureSchema() {
     await pool.query(`ALTER TABLE couples DROP CONSTRAINT IF EXISTS couples_filleul_id_key`);
     await pool.query(`ALTER TABLE couples DROP CONSTRAINT IF EXISTS uq_filleul`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_couples_filleul ON couples (filleul_id)`);
+    const [duplicatePairs] = await pool.query(`SELECT parrain_id, filleul_id FROM couples
+      GROUP BY parrain_id, filleul_id HAVING COUNT(*) > 1 LIMIT 1`);
+    if (duplicatePairs.length) {
+      throw new Error('Migration bloquée : des couples en double existent déjà. Nettoyez les doublons avant de relancer.');
+    }
+    await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS uq_couple_pair ON couples (parrain_id, filleul_id)');
 
     await pool.query(`CREATE TABLE IF NOT EXISTS tirages_log (
       id SERIAL PRIMARY KEY,
@@ -125,6 +131,14 @@ async function ensureSchema() {
   const [[filleulIndex]] = await pool.query(`SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'couples' AND COLUMN_NAME = 'filleul_id' LIMIT 1`);
   if (!filleulIndex) await pool.query('ALTER TABLE couples ADD KEY idx_filleul (filleul_id)');
+  const [[duplicatePair]] = await pool.query(`SELECT parrain_id, filleul_id FROM couples
+    GROUP BY parrain_id, filleul_id HAVING COUNT(*) > 1 LIMIT 1`);
+  if (duplicatePair) {
+    throw new Error('Migration bloquée : des couples en double existent déjà. Nettoyez les doublons avant de relancer.');
+  }
+  const [[couplePairIndex]] = await pool.query(`SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'couples' AND INDEX_NAME = 'uq_couple_pair' LIMIT 1`);
+  if (!couplePairIndex) await pool.query('ALTER TABLE couples ADD UNIQUE KEY uq_couple_pair (parrain_id, filleul_id)');
   await pool.query(`ALTER TABLE couples MODIFY COLUMN statut ENUM('propose','suspendu','valide') NOT NULL DEFAULT 'propose'`);
   await pool.query(`CREATE TABLE IF NOT EXISTS audit_log (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
